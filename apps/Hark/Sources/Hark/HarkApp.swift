@@ -23,6 +23,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // construction order irrelevant.
         let meeting = MeetingController(storeProvider: { pipeline.store })
         self.meetingController = meeting
+        // During a meeting the hotkey pastes what was just said.
+        pipeline.meetingIsRecording = { [weak meeting] in meeting?.isRecording ?? false }
+        pipeline.recentMeetingAudio = { [weak meeting] seconds in
+            meeting?.recentAudio(seconds: seconds)
+        }
         let knowledge = RealKnowledgeService(storeProvider: { pipeline.store })
         self.knowledge = knowledge
         let mainWindow = MainWindowController(knowledge: knowledge)

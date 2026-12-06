@@ -30,3 +30,25 @@ struct MeetingProcessingResult: Sendable {
     let utterances: [MeetingUtterance]
     let speakers: [MeetingSpeakerProfile]
 }
+
+/// A stretch of a meeting still being recorded: both channels at 16 kHz,
+/// equal length.
+struct MeetingClip: Sendable {
+    let mic: [Float]
+    let system: [Float]
+
+    var seconds: Double { Double(mic.count) / MeetingCapture.outputSampleRate }
+}
+
+/// One speaker turn of a snippet, already named ("Dana", "Me", "Speaker 2").
+struct SnippetLine: Sendable, Equatable {
+    let speaker: String
+    let text: String
+}
+
+/// Who a snippet voice is, as far as the store can tell.
+struct SnippetVoiceMatch: Sendable {
+    let name: String
+    let distance: Double
+    let matched: Bool
+}

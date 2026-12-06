@@ -88,6 +88,15 @@ pub struct MeetingSpeakerRecord {
     pub clip_end_ms: Option<i64>,
 }
 
+/// The known person a voice heard live sounds most like.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct VoiceMatch {
+    pub name: String,
+    pub distance: f64,
+    /// Close enough to call the voice by this name.
+    pub matched: bool,
+}
+
 /// The user's answer for one label: a name, or None to leave it unnamed.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct SpeakerAssignment {
@@ -448,6 +457,28 @@ impl HarkStore {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// For each voiceprint, the enrolled person it sounds most like (None
+    /// when nobody is enrolled or the voiceprint is unusable). Reads only:
+    /// used to name the voices in a snippet of a meeting still being
+    /// recorded.
+    pub fn identify_voices(
+        &self,
+        voiceprints: Vec<Vec<f32>>,
+    ) -> Result<Vec<Option<VoiceMatch>>, HarkError> {
+        let db = self.db.lock().expect("hark db lock poisoned");
+        let people = speakers::load_people(db.conn())?;
+        Ok(voiceprints
+            .iter()
+            .map(|voiceprint| {
+                speakers::nearest(&people, voiceprint).map(|(person, distance)| VoiceMatch {
+                    name: person.name.clone(),
+                    distance: distance as f64,
+                    matched: distance <= speakers::LIVE_MATCH_DISTANCE,
+                })
+            })
+            .collect())
     }
 
     /// Everyone the user has named in a meeting, alphabetically.
@@ -1470,6 +1501,28 @@ mod tests {
         let people = store.list_people().unwrap();
         assert_eq!(people.len(), 1);
         assert_eq!((people[0].meeting_count, people[0].voiceprint_count), (2, 1));
+    }
+
+    #[test]
+    fn live_voices_are_named_after_the_nearest_enrolled_person() {
+        let store = temp_store("live-voice");
+        assert!(store.identify_voices(vec![voice(0, 0.0)]).unwrap()[0].is_none());
+
+        let meeting = meeting_with(&store, &[("SPEAKER_00", voice(0, 0.0), 120_000)]);
+        assign(&store, meeting, "SPEAKER_00", Some("Dana"));
+
+        let found = store
+            .identify_voices(vec![voice(0, 0.3), voice(8, 0.0), Vec::new()])
+            .unwrap();
+        let dana = found[0].as_ref().unwrap();
+        assert_eq!(dana.name, "Dana");
+        assert!(dana.matched && dana.distance < 0.1);
+        // A stranger still reports who is nearest, but is not called by it.
+        let stranger = found[1].as_ref().unwrap();
+        assert!(!stranger.matched && stranger.distance > 0.9);
+        assert!(found[2].is_none());
+        // Looking never writes: still one meeting, one person.
+        assert_eq!(store.list_people().unwrap().len(), 1);
     }
 
     #[test]

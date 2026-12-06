@@ -74,7 +74,8 @@ import Mark from "../components/Mark.astro";
         app is running it, then separates the speakers and transcribes it on
         your Mac. When the call goes quiet, Hark asks whether to stop, then has you
         name the meeting and file it under a project. Nobody joins your
-        call and nothing goes to a cloud service.
+        call and nothing goes to a cloud service. Mid-call, one key press
+        <a href="#last-thirty-seconds">pastes the last thirty seconds</a>.
       </p>
     </div>
     <div class="card">
@@ -155,6 +156,64 @@ import Mark from "../components/Mark.astro";
         <span class="step-art"><kbd>⌘</kbd></span>
       </li>
     </ol>
+  </section>
+
+  <section class="prose" id="last-thirty-seconds">
+    <h2>Catch what was just said</h2>
+    <p>
+      Someone asks a question in a meeting and you want an agent working on
+      it before they finish the sentence. While Hark is recording a meeting,
+      the dictation key does a different job: it pastes the last thirty
+      seconds of the call, with who said what, wherever your cursor is.
+    </p>
+    <ol class="steps">
+      <li>
+        <span class="step-digit" aria-label="Step 1">1</span>
+        <div class="step-body">
+          <h3>Record the meeting</h3>
+          <p>
+            Choose Start Meeting Recording from Hark's menu-bar icon. The
+            status line changes to tell you the key now pastes the last 30
+            seconds.
+          </p>
+        </div>
+        <span class="step-art"><Mark size={40} /></span>
+      </li>
+      <li>
+        <span class="step-digit" aria-label="Step 2">2</span>
+        <div class="step-body">
+          <h3>Click where the text should go</h3>
+          <p>
+            An agent's prompt, a chat box, a document. Anything that takes a
+            paste.
+          </p>
+        </div>
+        <span class="step-art"><kbd>⌶</kbd></span>
+      </li>
+      <li>
+        <span class="step-digit" aria-label="Step 3">3</span>
+        <div class="step-body">
+          <h3>Press the key</h3>
+          <p>
+            A press, not a hold. Hark transcribes the last thirty seconds of
+            the call on your Mac, works out who was speaking, and pastes it:
+          </p>
+          <pre><code>Dana: Do we know whether the export handles accounts with more than one owner?
+Me: Not offhand. Let me check.</code></pre>
+          <p class="note">
+            People you have named in an earlier meeting appear by name. Your
+            own microphone is "Me" until you name yourself, and voices Hark
+            has not met are "Speaker 1", "Speaker 2".
+          </p>
+        </div>
+        <span class="step-art"><kbd>⌘</kbd></span>
+      </li>
+    </ol>
+    <p class="note">
+      The key goes back to dictation when you stop the recording. The snippet
+      is only pasted; the meeting itself is transcribed and saved in full when
+      it ends, as usual.
+    </p>
   </section>
 
   <section class="prose">

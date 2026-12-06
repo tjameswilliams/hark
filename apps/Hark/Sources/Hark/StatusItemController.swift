@@ -170,6 +170,9 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             meetingTimer = nil
         }
         refreshMeetingItems()
+        // The hotkey means something else while a meeting is recorded.
+        statusLine.title = pipeline.statusLabel
+        statusItem.button?.toolTip = pipeline.tooltip
     }
 
     @objc private func meetingTimerTick() {

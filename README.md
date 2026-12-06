@@ -39,6 +39,11 @@ your Mac. When the call goes quiet for two minutes it asks whether to stop, then
 opens the meeting so you can name it and file it under a project. No bot joins
 your call and the recording never goes to a cloud service.
 
+While a meeting is recording, the dictation key does something else: press
+right ⌘ and the last 30 seconds of the meeting are transcribed, labelled by
+speaker, and pasted into the focused field. Handy for handing a question that
+was just asked to an agent without typing it out.
+
 **Knowledge.** Dictations and meetings are embedded and grouped into projects.
 Search them by keyword or by meaning, or ask a question and get an answer with
 the transcript to back it up.

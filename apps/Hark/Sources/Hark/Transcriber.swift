@@ -150,6 +150,15 @@ final class Transcriber: Sendable {
 
     // MARK: - Transcription
 
+    /// Plain transcription with the per-token timings, for callers that
+    /// attribute words to speakers. No vocabulary rescoring: it rewrites the
+    /// text without moving the timings.
+    func transcribeTimed(_ samples: [Float]) async throws -> (text: String, timings: [TokenTiming]) {
+        var decoderState = TdtDecoderState.make(decoderLayers: decoderLayers)
+        let result = try await manager.transcribe(samples, decoderState: &decoderState)
+        return (result.text, result.tokenTimings ?? [])
+    }
+
     /// Transcribes raw 16 kHz mono Float32 samples via FluidAudio 0.15.x's
     /// direct samples API:
     ///   AsrManager.transcribe(_ audioSamples: [Float],
