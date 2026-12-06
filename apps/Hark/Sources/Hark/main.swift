@@ -12,6 +12,10 @@ import AppKit
 // Unbuffered stdout so progress lines appear immediately even when piped.
 setvbuf(stdout, nil, _IONBF, 0)
 
+// Diagnostic: `Hark --snippet-probe <recording.wav> [end-seconds] [db]`
+// prints what the meeting hotkey would paste, then exits. Never returns.
+SnippetProbe.runIfRequested()
+
 let app = NSApplication.shared
 // Menu-bar app: no dock icon, no app switcher entry. (LSUIElement in
 // Info.plist covers bundle launches; this covers running the bare binary.)

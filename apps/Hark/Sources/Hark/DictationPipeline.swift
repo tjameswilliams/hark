@@ -178,6 +178,14 @@ final class DictationPipeline: NSObject {
     /// Menu line: "Cleanup: <model> @ <host>" or "Cleanup: off".
     private(set) var cleanupDescription = "Cleanup: off"
 
+    /// While a meeting is being recorded the hotkey stops being
+    /// push-to-talk: a press pastes what was said in the last
+    /// `meetingSnippetSeconds`, with speakers. These two closures are the
+    /// pipeline's view of the meeting recorder (wired by the app delegate).
+    nonisolated static let meetingSnippetSeconds: TimeInterval = 30
+    var meetingIsRecording: (() -> Bool)?
+    var recentMeetingAudio: ((TimeInterval) -> MeetingClip?)?
+
     /// Fires on every state change; the status item mirrors it into the menu.
     var onStateChange: ((PipelineState) -> Void)?
     /// Fires after a dictation is persisted (used to kick background indexing).
@@ -193,12 +201,19 @@ final class DictationPipeline: NSObject {
     /// mic surfaced explicitly.
     var statusLabel: String {
         guard state == .ready else { return state.label }
+        if meetingIsRecording?() == true {
+            return "Ready — press \(pttKey.symbol) to paste the last \(Int(Self.meetingSnippetSeconds)) s"
+        }
         if micParked { return "Mic paused (press \(pttKey.symbol) to wake)" }
         return "Ready — hold \(pttKey.symbol)"
     }
 
     /// Tooltip for the status-item button.
-    var tooltip: String { "Hark — hold \(pttKey.symbol) to dictate" }
+    var tooltip: String {
+        meetingIsRecording?() == true
+            ? "Hark — press \(pttKey.symbol) to paste the last \(Int(Self.meetingSnippetSeconds)) s of the meeting"
+            : "Hark — hold \(pttKey.symbol) to dictate"
+    }
 
     // MARK: - Startup
 
@@ -728,6 +743,12 @@ final class DictationPipeline: NSObject {
             harkLog("still processing the previous dictation — press ignored.")
             return
         }
+        if let transcriber, let clip = recentMeetingAudio?(Self.meetingSnippetSeconds) {
+            // A meeting is being recorded: paste what was just said instead
+            // of dictating. pressedAt stays nil, so the release is a no-op.
+            pasteMeetingSnippet(clip, transcriber: transcriber)
+            return
+        }
         guard micRestartTask == nil else {
             harkLog("audio engine is restarting — press ignored, try again in a moment.")
             return
@@ -904,6 +925,56 @@ final class DictationPipeline: NSObject {
             busy = false
             // The dictation just finished — restart the idle countdown.
             scheduleIdleTimer()
+            refreshState()
+        }
+    }
+
+    // MARK: - Meeting snippet
+
+    /// The hotkey during a meeting: transcribe the last half minute of the
+    /// recording, name the speakers, and paste it into the focused field.
+    /// Nothing is stored — the meeting itself is saved when it ends.
+    private func pasteMeetingSnippet(_ clip: MeetingClip, transcriber: Transcriber) {
+        let pressedAt = ContinuousClock.now
+        guard clip.mic.count >= AudioSpec.minimumSamples else {
+            harkLog("meeting snippet: the recording has only just started — nothing to paste yet.")
+            return
+        }
+        harkLog(String(format: "meeting snippet: transcribing the last %.1f s of the meeting…", clip.seconds))
+        busy = true
+        indicator.show(.transcribing, levelProvider: nil)
+        refreshState()
+        let store = self.store
+        dictationTask = Task {
+            do {
+                let lines = try await MeetingProcessor.snippet(
+                    clip: clip, transcriber: transcriber,
+                    identify: { voiceprints in
+                        guard let store, !voiceprints.isEmpty,
+                              let found = try? store.identifyVoices(voiceprints: voiceprints)
+                        else { return voiceprints.map { _ in nil } }
+                        return found.map { match in
+                            match.map {
+                                SnippetVoiceMatch(
+                                    name: $0.name, distance: $0.distance, matched: $0.matched)
+                            }
+                        }
+                    })
+                let text = MeetingProcessor.render(lines)
+                if text.isEmpty {
+                    harkLog("meeting snippet: nobody spoke in that stretch — nothing to paste.")
+                } else {
+                    harkLog(String(
+                        format: "meeting snippet: %d turn(s), %d character(s), ready in %.0f ms.",
+                        lines.count, text.count,
+                        pressedAt.duration(to: ContinuousClock.now).millisecondsValue))
+                    await pasteEngine.paste(text: text, releasedAt: pressedAt)
+                }
+            } catch {
+                harkLog("meeting snippet failed: \(error)")
+            }
+            indicator.hide()
+            busy = false
             refreshState()
         }
     }

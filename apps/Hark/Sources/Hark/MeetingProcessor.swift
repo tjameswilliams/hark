@@ -132,7 +132,7 @@ final class MeetingProcessor {
 
     /// Speaker turns plus, per diarizer speaker id, the raw embeddings behind
     /// them (the material voiceprints are averaged from).
-    private struct Diarization {
+    private struct Diarization: Sendable {
         let segments: [TimedSpeakerSegment]
         let spans: [String: [VoiceSpan]]
     }
@@ -150,20 +150,9 @@ final class MeetingProcessor {
                 config: OfflineDiarizerConfig(exposeChunkEmbeddings: true))
             try await offline.prepareModels()
             progress("diarizing…")
-            let result = try await offline.process(audio: samples) { done, total in
+            return try await offlineDiarization(samples, with: offline) { done, total in
                 progress("diarizing… \(total > 0 ? done * 100 / total : 0)%")
             }
-            let spans = Dictionary(grouping: result.chunkEmbeddings ?? [], by: \.speakerId)
-                .mapValues { chunks in
-                    chunks.map {
-                        VoiceSpan(
-                            start: $0.startTimeSeconds, end: $0.endTimeSeconds,
-                            embedding: $0.embedding256)
-                    }
-                }
-            return Diarization(
-                segments: result.segments.sorted { $0.startTimeSeconds < $1.startTimeSeconds },
-                spans: spans)
         } catch {
             // Fail open (first run without a network to fetch the offline
             // models, say): a rougher speaker split beats no transcript.
@@ -197,6 +186,179 @@ final class MeetingProcessor {
             }
         }
         return Diarization(segments: segments, spans: spans)
+    }
+
+    /// One pass of a prepared offline diarizer, with the per-chunk
+    /// embeddings grouped by speaker.
+    private nonisolated static func offlineDiarization(
+        _ samples: [Float], with offline: OfflineDiarizerManager,
+        progress: (@Sendable (Int, Int) -> Void)? = nil
+    ) async throws -> Diarization {
+        let result = try await offline.process(audio: samples, progressCallback: progress)
+        let spans = Dictionary(grouping: result.chunkEmbeddings ?? [], by: \.speakerId)
+            .mapValues { chunks in
+                chunks.map {
+                    VoiceSpan(
+                        start: $0.startTimeSeconds, end: $0.endTimeSeconds,
+                        embedding: $0.embedding256)
+                }
+            }
+        return Diarization(
+            segments: result.segments.sorted { $0.startTimeSeconds < $1.startTimeSeconds },
+            spans: spans)
+    }
+
+    // MARK: - Live snippet
+
+    /// A voice with at least this share of its energy on the mic channel is
+    /// the person at this Mac (same bar as the review window).
+    private nonisolated static var localMicShare: Double { 0.7 }
+
+    /// Loads the diarizer models ahead of the first snippet (called when a
+    /// recording starts) so the first press does not pay for it.
+    nonisolated static func prewarmSnippetModels() {
+        Task.detached(priority: .utility) {
+            do {
+                let start = ContinuousClock.now
+                let models = try await SnippetDiarizerModels.shared.models()
+                // Core ML specializes a model on its first prediction (over a
+                // second here); spend that now, on silence, not on a press.
+                let offline = OfflineDiarizerManager(
+                    config: OfflineDiarizerConfig(exposeChunkEmbeddings: true))
+                offline.initialize(models: models)
+                _ = try? await offlineDiarization(
+                    [Float](repeating: 0, count: 10 * sampleRate), with: offline)
+                harkLog(String(
+                    format: "meeting snippet: diarizer models ready in %.2f s.",
+                    (ContinuousClock.now - start).secondsValue))
+            } catch {
+                harkLog("meeting snippet: diarizer models unavailable (\(error)) — snippets will paste without speaker names.")
+            }
+        }
+    }
+
+    /// Drops the resident diarizer models once no meeting is being recorded.
+    nonisolated static func releaseSnippetModels() {
+        Task.detached { await SnippetDiarizerModels.shared.release() }
+    }
+
+    /// Transcribes a short stretch of a meeting that is still being recorded
+    /// and says who spoke each part. Uses the resident dictation model for
+    /// the words and a resident diarizer for the turns, so it answers in
+    /// about a second; voices are named through `identify` (enrolled people),
+    /// then "Me" for the microphone side, then "Speaker N".
+    ///
+    /// Fails open on the speaker side: with no diarizer, or no turns found,
+    /// the words come back as one unattributed line.
+    nonisolated static func snippet(
+        clip: MeetingClip,
+        transcriber: Transcriber,
+        identify: @Sendable ([[Float]]) -> [SnippetVoiceMatch?]
+    ) async throws -> [SnippetLine] {
+        let count = min(clip.mic.count, clip.system.count)
+        guard count >= AudioSpec.minimumSamples else { return [] }
+        // The same sum/2 mixdown a finished recording is processed from, so
+        // voiceprints here are comparable with the enrolled ones.
+        let mono = (0..<count).map { (clip.mic[$0] + clip.system[$0]) / 2 }
+
+        async let turns = snippetDiarization(mono)
+        let asr = try await transcriber.transcribeTimed(mono)
+        let diarization = await turns
+
+        let engine = Self.replacementProvider.map { ReplacementEngine(entries: $0()) }
+        func corrected(_ text: String) -> String {
+            guard let engine, !engine.isEmpty else { return text }
+            return engine.applyReporting(text).text
+        }
+
+        let text = asr.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return [] }
+        let words = wordSpans(from: asr.timings)
+        guard let diarization, !diarization.segments.isEmpty, !words.isEmpty else {
+            return [SnippetLine(speaker: "", text: corrected(text))]
+        }
+
+        let labels = speakerLabels(for: diarization.segments)
+        let utterances = mergeByWordTimings(
+            words: words, segments: diarization.segments, labels: labels)
+
+        // Who is behind each label.
+        let energy = clip.mic.withUnsafeBufferPointer { mic in
+            clip.system.withUnsafeBufferPointer { system in
+                ChannelEnergy(
+                    mic: UnsafeBufferPointer(rebasing: mic[0..<count]),
+                    system: UnsafeBufferPointer(rebasing: system[0..<count]),
+                    sampleRate: Double(sampleRate))
+            }
+        }
+        let turnsBySpeaker = Dictionary(grouping: diarization.segments, by: \.speakerId)
+        var prints: [(label: String, voiceprint: [Float])] = []
+        var micShare: [String: Double] = [:]
+        for (id, label) in labels {
+            if let print = meanEmbedding((diarization.spans[id] ?? []).map(\.embedding)) {
+                prints.append((label, print))
+            }
+            var mic = 0.0
+            var system = 0.0
+            for turn in turnsBySpeaker[id] ?? [] {
+                let (m, s) = energy.sums(
+                    from: Double(turn.startTimeSeconds), to: Double(turn.endTimeSeconds))
+                mic += m
+                system += s
+            }
+            micShare[label] = mic + system > 0 ? mic / (mic + system) : 0
+        }
+        let matches = identify(prints.map(\.voiceprint))
+        var names: [String: String] = [:]
+        for (index, entry) in prints.enumerated() where index < matches.count {
+            guard let match = matches[index] else { continue }
+            harkLog(String(
+                format: "meeting snippet: %@ is nearest %@ (voice distance %.2f, %@).",
+                entry.label, match.name, match.distance,
+                match.matched ? "named" : "too far to name"))
+            if match.matched, !match.name.isEmpty { names[entry.label] = match.name }
+        }
+        func name(for label: String) -> String {
+            if let known = names[label] { return known }
+            if (micShare[label] ?? 0) >= localMicShare { return "Me" }
+            // "SPEAKER_02" reads as "Speaker 3".
+            let number = Int(label.split(separator: "_").last ?? "").map { $0 + 1 }
+            return number.map { "Speaker \($0)" } ?? label
+        }
+
+        // Two labels can resolve to one person; fold their adjacent turns.
+        var lines: [SnippetLine] = []
+        for utterance in utterances {
+            let speaker = name(for: utterance.speakerLabel)
+            if let last = lines.last, last.speaker == speaker {
+                lines[lines.count - 1] = SnippetLine(
+                    speaker: speaker, text: last.text + " " + utterance.text)
+            } else {
+                lines.append(SnippetLine(speaker: speaker, text: utterance.text))
+            }
+        }
+        return lines.map { SnippetLine(speaker: $0.speaker, text: corrected($0.text)) }
+    }
+
+    /// The text that gets pasted: one "Name: words" line per turn, or just
+    /// the words when nobody could be told apart.
+    nonisolated static func render(_ lines: [SnippetLine]) -> String {
+        lines.map { $0.speaker.isEmpty ? $0.text : "\($0.speaker): \($0.text)" }
+            .joined(separator: "\n")
+    }
+
+    /// nil (logged) when the diarizer is unavailable or fails.
+    private nonisolated static func snippetDiarization(_ samples: [Float]) async -> Diarization? {
+        do {
+            let models = try await SnippetDiarizerModels.shared.models()
+            let offline = OfflineDiarizerManager(
+                config: OfflineDiarizerConfig(exposeChunkEmbeddings: true))
+            offline.initialize(models: models)
+            return try await offlineDiarization(samples, with: offline)
+        } catch {
+            harkLog("meeting snippet: could not tell the speakers apart (\(error)).")
+            return nil
+        }
     }
 
     // MARK: - Speaker profiles
@@ -544,6 +706,30 @@ final class MeetingProcessor {
 }
 
 // MARK: - Supporting types (file-private)
+
+/// The offline diarizer's models, loaded once and kept while a meeting is
+/// being recorded, so each snippet only pays for inference.
+private actor SnippetDiarizerModels {
+    static let shared = SnippetDiarizerModels()
+    private var loading: Task<OfflineDiarizerModels, Error>?
+
+    func models() async throws -> OfflineDiarizerModels {
+        if let loading { return try await loading.value }
+        let task = Task { try await OfflineDiarizerModels.load() }
+        loading = task
+        do {
+            return try await task.value
+        } catch {
+            // Let the next snippet try again (first run without a network).
+            if loading == task { loading = nil }
+            throw error
+        }
+    }
+
+    func release() {
+        loading = nil
+    }
+}
 
 /// One stretch of speech with the speaker embedding extracted from it.
 private struct VoiceSpan: Sendable {

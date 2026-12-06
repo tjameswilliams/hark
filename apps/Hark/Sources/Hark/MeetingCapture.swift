@@ -74,6 +74,14 @@ final class MeetingCapture {
     /// controller's silence monitor compares this against the clock.
     var lastActivityAt: Date? { io?.lastActivityAt }
 
+    /// The most recent `seconds` of the running recording (less when it has
+    /// not run that long), or nil when nothing is being recorded. Waits for
+    /// at most one IO callback.
+    func recentAudio(seconds: TimeInterval) -> MeetingClip? {
+        guard isRecording, let io else { return nil }
+        return ioQueue.sync { io.recentAudio(seconds: seconds) }
+    }
+
     /// System-object listener for kAudioHardwarePropertyServiceRestarted;
     /// registered for the duration of a recording only.
     private var restartListenerBlock: AudioObjectPropertyListenerBlock?
@@ -652,6 +660,16 @@ final class MeetingCaptureIO: @unchecked Sendable {
     private var callbackCount = 0
     private var framesWritten = 0
 
+    /// The tail of what has been written to the file, as 16 kHz float
+    /// samples per channel, so a snippet of the meeting can be transcribed
+    /// while it is still being recorded. Touched on the IO queue only.
+    private var recentMic: [Float] = []
+    private var recentSys: [Float] = []
+    /// How much tail is kept. Trimmed lazily, at twice this, so the trim
+    /// cost is paid once a minute rather than on every callback.
+    static let recentSeconds: Double = 60
+    private static let recentCapacity = Int(recentSeconds * MeetingCapture.outputSampleRate)
+
     /// Peak thresholds (linear, 0…1) above which a buffer counts as
     /// "someone is talking / the call is producing sound". Speech peaks sit
     /// well above 0.1 at normal gain; keyboard clatter and room tone on the
@@ -814,10 +832,23 @@ final class MeetingCaptureIO: @unchecked Sendable {
             chunk.append(Self.int16Sample(micPipe.fifo[i]))
             chunk.append(Self.int16Sample(sysPipe.fifo[i]))
         }
+        recentMic.append(contentsOf: micPipe.fifo[0..<n])
+        recentSys.append(contentsOf: sysPipe.fifo[0..<n])
+        if recentMic.count > 2 * Self.recentCapacity {
+            recentMic.removeFirst(recentMic.count - Self.recentCapacity)
+            recentSys.removeFirst(recentSys.count - Self.recentCapacity)
+        }
         micPipe.fifo.removeFirst(n)
         sysPipe.fifo.removeFirst(n)
         writer.append(chunk)
         framesWritten += n
+    }
+
+    /// The last `seconds` written, per channel. Call on the IO queue.
+    func recentAudio(seconds: TimeInterval) -> MeetingClip {
+        let wanted = max(0, Int(seconds * MeetingCapture.outputSampleRate))
+        let n = min(wanted, recentMic.count)
+        return MeetingClip(mic: Array(recentMic.suffix(n)), system: Array(recentSys.suffix(n)))
     }
 
     /// Flushes what can still be paired (padding the shorter side with

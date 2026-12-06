@@ -94,6 +94,7 @@ final class MeetingController: MeetingFiler {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.state = .idle
+                    MeetingProcessor.releaseSnippetModels()
                     self.stopSilenceMonitor()
                     self.dismissSilencePrompt()
                     harkLog(String(
@@ -118,6 +119,7 @@ final class MeetingController: MeetingFiler {
             state = .recording(startedAt: Date())
             silenceAcknowledgedAt = nil
             startSilenceMonitor()
+            MeetingProcessor.prewarmSnippetModels()
         } catch {
             harkLog("meeting: could not start recording: \(error)")
         }
@@ -132,6 +134,7 @@ final class MeetingController: MeetingFiler {
         dismissSilencePrompt()
         let result = capture.stop()
         state = .idle
+        MeetingProcessor.releaseSnippetModels()
 
         harkLog(String(
             format: "meeting: peaks — mic %.4f, system %.4f. processing %@ …",
@@ -272,6 +275,13 @@ final class MeetingController: MeetingFiler {
                 session.phase = .failed("\(error)")
             }
         }
+    }
+
+    /// The last `seconds` of the meeting being recorded, for the hotkey's
+    /// paste-what-was-just-said; nil when nothing is being recorded.
+    func recentAudio(seconds: TimeInterval) -> MeetingClip? {
+        guard isRecording else { return nil }
+        return capture.recentAudio(seconds: seconds)
     }
 
     /// Best-effort cleanup on app exit (closes the WAV so the recording on

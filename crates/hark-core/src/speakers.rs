@@ -154,6 +154,24 @@ pub fn identify(people: &[Person], voiceprint: &[f32], talk_ms: i64) -> Verdict 
     }
 }
 
+/// Distance up to which a voice heard for only a few seconds is given a
+/// person's name in a live snippet. Looser than `AUTO_MATCH_DISTANCE`: a
+/// short voiceprint is noisier than a whole meeting's, the name is only a
+/// label in pasted text (nothing is stored or learned from it), and
+/// different people still sit at about 0.45 and beyond.
+pub const LIVE_MATCH_DISTANCE: f32 = 0.38;
+
+/// The known person nearest to `voiceprint`, however far, with the distance.
+/// None when nobody is enrolled or the voiceprint is unusable.
+pub fn nearest<'a>(people: &'a [Person], voiceprint: &[f32]) -> Option<(&'a Person, f32)> {
+    let voiceprint = normalized(voiceprint)?;
+    people
+        .iter()
+        .map(|person| (person, person.distance_to(&voiceprint)))
+        .filter(|(_, distance)| distance.is_finite())
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 /// The named person called `name` (case-insensitive), created if new.
 fn person_named(conn: &Connection, name: &str) -> Result<i64, HarkError> {
     let existing: Option<i64> = conn
