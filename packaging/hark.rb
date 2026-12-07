@@ -11,8 +11,8 @@
 # website links. deploy.sh uploads versioned dmgs without --delete, so every
 # pinned URL keeps resolving after later releases.
 cask "hark" do
-  version "0.4.0"
-  sha256 "600bfc7ea03106e725dcd684e58bcb6613979973d8a010659faa37ea6ea427c6"
+  version "0.4.1"
+  sha256 "3e94e3aa9711dd4c01a60085e536b6ec73e1797b6afad8b4bd8ca55c01f20a78"
 
   url "https://harkdictate.com/downloads/Hark-#{version}.dmg"
   name "Hark"
