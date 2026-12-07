@@ -182,7 +182,7 @@ final class DictationPipeline: NSObject {
     /// push-to-talk: a press pastes what was said in the last
     /// `meetingSnippetSeconds`, with speakers. These two closures are the
     /// pipeline's view of the meeting recorder (wired by the app delegate).
-    nonisolated static let meetingSnippetSeconds: TimeInterval = 30
+    nonisolated static let meetingSnippetSeconds: TimeInterval = 120
     var meetingIsRecording: (() -> Bool)?
     var recentMeetingAudio: ((TimeInterval) -> MeetingClip?)?
 
@@ -202,7 +202,7 @@ final class DictationPipeline: NSObject {
     var statusLabel: String {
         guard state == .ready else { return state.label }
         if meetingIsRecording?() == true {
-            return "Ready — press \(pttKey.symbol) to paste the last \(Int(Self.meetingSnippetSeconds)) s"
+            return "Ready — press \(pttKey.symbol) to paste the last \(Int(Self.meetingSnippetSeconds / 60)) min"
         }
         if micParked { return "Mic paused (press \(pttKey.symbol) to wake)" }
         return "Ready — hold \(pttKey.symbol)"
@@ -211,7 +211,7 @@ final class DictationPipeline: NSObject {
     /// Tooltip for the status-item button.
     var tooltip: String {
         meetingIsRecording?() == true
-            ? "Hark — press \(pttKey.symbol) to paste the last \(Int(Self.meetingSnippetSeconds)) s of the meeting"
+            ? "Hark — press \(pttKey.symbol) to paste the last \(Int(Self.meetingSnippetSeconds / 60)) min of the meeting"
             : "Hark — hold \(pttKey.symbol) to dictate"
     }
 
