@@ -666,8 +666,8 @@ final class MeetingCaptureIO: @unchecked Sendable {
     private var recentMic: [Float] = []
     private var recentSys: [Float] = []
     /// How much tail is kept. Trimmed lazily, at twice this, so the trim
-    /// cost is paid once a minute rather than on every callback.
-    static let recentSeconds: Double = 60
+    /// cost is paid every couple of minutes rather than on every callback.
+    static let recentSeconds: Double = 120
     private static let recentCapacity = Int(recentSeconds * MeetingCapture.outputSampleRate)
 
     /// Peak thresholds (linear, 0…1) above which a buffer counts as
